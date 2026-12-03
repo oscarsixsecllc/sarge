@@ -1,11 +1,11 @@
 {
   "_comment": "Sarge Hardened OpenClaw Baseline --NIST 800-53 Rev 5 + Oscar Six Agent-Safety Overlay",
-  "_version": "0.6.0",
-  "_openclawVersion": "2026.7.1-2",
+  "_version": "0.7.0",
+  "_openclawVersion": "2026.11.6",
   "_openclawVersion_note": "Schema-version pin. Sarge drift detection gates on this: refuse comparison when the running OpenClaw is more than one minor behind this pin.",
   "_publisher": "Oscar Six Security LLC",
-  "_updated": "2026-09-01",
-  "_schema_notes": "Full-surface baseline covering all security-relevant OpenClaw 2026.7.1-2 config schema keys. v0.6.0 adds: audio (transcription exec surface), surfaces (per-surface reply visibility). Sections without security relevance (cli, tui, ui) are intentionally omitted. Each section maps to one or more 800-53 control IDs.",
+  "_updated": "2026-12-02",
+  "_schema_notes": "v0.7.0 refreshes the baseline from OpenClaw 2026.7.1-2 to 2026.11.6 (issue #108; same recurring gap as #63/#71) against the schema emitted by `openclaw config schema` on the local install. Removed (no longer in schema): top-level audio, commitments, crestodian, marketplaces, media, web. Moved: audit -> logging.audit (gains executionIdentity, messages scope); media.ttlHours -> attachments.ttlHours (media.preserveFilenames dropped, no replacement); session.typingMode -> agents.defaults.typingMode; plugins.workboard -> plugins.entries.workboard + database.families.workboard. New sections with direct security relevance: attachments, desktop (new remote desktop/VNC sharing surface), telemetry (anonymous usage stats egress), database (postgres credential surface), storage (pluggable storage providers), tools.media/deny/allow/elevated/loopDetection, channels.defaults, mcp.apps. Flagged regressions with no direct schema replacement found: agents.allowlist (global flat allowlist removed in favor of agents.ownership + per-agent agents.entries -- re-architected, not just renamed, see PR description), cron.maxConcurrentRuns/retry (SC-5/SI-17 bound lost at the cron level), acp.maxConcurrentSessions (SC-5 bound lost), models.rateLimit/pricing (SC-5/AU-2 bound lost globally; rateLimit is now per-provider only and not modeled here), auth.cooldowns, transcripts.maxUtterances. Out of scope for this pass (not security-relevant or too low-value for the diff size): tts (overlaps talk), wizard, worktreeRoot/worktreeMaxCount/worktreeAcceleration, meta, most per-channel-provider schema growth, commands sub-toggles (bash/mcp/plugins/text), gateway.{github,portals,projects,cliAgents,mode,push}. Sections without security relevance (cli, tui, ui) remain intentionally omitted. See DECISIONS.md and the PR for issue #108 for the full rationale.",
 
   "gateway": {
     "bind": "loopback",
@@ -77,6 +77,17 @@
           "_control": "AC-3, CM-7: Responses API disabled by default."
         }
       }
+    },
+    "trustedProxies": [],
+    "allowRealIpFallback": false,
+    "_trustedProxies_control": "AC-17, SC-7: Reverse-proxy trust list for client-IP resolution (new in 2026.11.x). Empty = no proxy trusted; rate-limit/lockout and audit source-IP fields use the direct peer address. Populate only with the exact IPs of a trusted terminating proxy. allowRealIpFallback must stay false to prevent IP-spoofing via forwarded-for headers when no trusted proxy is configured.",
+    "roles": {
+      "_note": "Per-operator role assignments for the gateway (new in 2026.11.x). Keep membership minimal and auditable.",
+      "_control": "AC-2, AC-3: Role-based access control for gateway-level operations"
+    },
+    "uploads": {
+      "_note": "Inbound file-upload surface configuration. Bound max size and restrict accepted types; uploaded content enters the workspace filesystem.",
+      "_control": "AC-3, SC-28: Access enforcement + at-rest handling for user-supplied upload content"
     }
   },
 
@@ -102,6 +113,8 @@
         "notifyUser": true,
         "_notifyUser_control": "AU-3: Operator is notified when compaction occurs --audit trail visibility"
       },
+      "typingMode": "instant",
+      "_typingMode_control": "SC-7: Typing indicator mode --instant reduces information leakage about processing duration. Moved here from session.typingMode in 2026.11.x.",
       "maxConcurrent": 4,
       "_maxConcurrent_control": "SC-5: Bound concurrent agent sessions to prevent resource exhaustion",
       "subagents": {
@@ -120,8 +133,12 @@
         "_control": "SC-28, AC-3: Memory search queries may contain sensitive context; provider must be trusted"
       }
     },
-    "allowlist": [],
-    "_allowlist_control": "AC-2: Only named, authorized users in allowlist"
+    "ownership": "explicit",
+    "_ownership_control": "AC-2, AC-3: New in 2026.11.x, replacing the flat agents.allowlist array removed from the schema. 'explicit' requires every ambient channel, system-agent consult, Talk session, cron run, and bare CLI operation to resolve a surface-specific owner or stop -- there is no longer a single global allowlist to audit. Per-agent access is now modeled under agents.entries.<id>; review each entry's own access surface rather than a single top-level list.",
+    "entries": {
+      "_note": "Per-agent definitions (model, sandbox, tools, identity, etc.) keyed by agent id. Each entry is its own access-control surface now that the global allowlist is gone -- audit entries individually.",
+      "_control": "AC-2, AC-3, AC-6: Per-agent access and capability definition"
+    }
   },
 
   "auth": {
@@ -133,10 +150,6 @@
     "order": {
       "_note": "Explicit ordering per provider so failover paths are auditable. Never rely on iteration order of the profiles object.",
       "_control": "CM-6: Config settings must be deterministic"
-    },
-    "cooldowns": {
-      "_note": "Auth failure cooldown prevents rapid retry against billing/rate-limit/auth-permanent errors. Review defaults; overly aggressive cooldowns can mask incidents.",
-      "_control": "AC-7, SI-4: Failed authentication tracking and incident detection"
     }
   },
 
@@ -154,7 +167,12 @@
     "allowRequestSessionKey": false,
     "_allowRequestSessionKey_control": "AC-3: External callers cannot inject arbitrary session keys; prevents session hijack via hook payload",
     "allowedAgentIds": [],
-    "_allowedAgentIds_control": "AC-6: Restrict which agents can be targeted via hook invocation; empty = deny all external agent routing"
+    "_allowedAgentIds_control": "AC-6: Restrict which agents can be targeted via hook invocation; empty = deny all external agent routing",
+    "allowedSessionKeyPrefixes": [],
+    "defaultSessionKey": "",
+    "_allowedSessionKeyPrefixes_control": "AC-3: New in 2026.11.x. Bounds which session-key prefixes an inbound hook may target even when allowRequestSessionKey is enabled; empty = no external session targeting.",
+    "token": "",
+    "_token_control": "IA-5, SC-28: Inbound hook auth token. MUST be stored via SecretRef, never inline plaintext, same as gateway.auth.token."
   },
 
   "mcp": {
@@ -164,7 +182,11 @@
       "_forbidden_patterns": ["wildcard hosts", "unauthenticated servers", "plaintext bearer in file"]
     },
     "sessionIdleTtlMs": 600000,
-    "_sessionIdleTtlMs_control": "AC-12: Session termination --idle MCP sessions reaped after TTL to prevent stale credential reuse"
+    "_sessionIdleTtlMs_control": "AC-12: Session termination --idle MCP sessions reaped after TTL to prevent stale credential reuse",
+    "apps": {
+      "enabled": false,
+      "_control": "AC-3, SC-7: New in 2026.11.x. Sandboxed MCP apps surface (sandboxOrigin/sandboxPort). Disabled by default; enabling widens the trust boundary to arbitrary MCP-served app content."
+    }
   },
 
   "browser": {
@@ -176,6 +198,8 @@
     "_attachOnly_control": "AC-3: Access enforcement --attach to an operator-supervised CDP endpoint rather than spawning a browser with agent-scope permissions",
     "evaluateEnabled": false,
     "_evaluateEnabled_control": "AC-3: Disable act:evaluate and wait --fn to prevent arbitrary JS execution in browser context",
+    "allowSystemProfileImport": false,
+    "_allowSystemProfileImport_control": "AC-3, SC-28: New in 2026.11.x. Importing the operator's real browser profile would expose live cookies/sessions/credentials to the agent-controlled browser context; keep disabled.",
     "ssrfPolicy": {
       "dangerouslyAllowPrivateNetwork": false,
       "_control": "SC-7: Boundary protection --block browser navigation to private/internal networks by default"
@@ -192,18 +216,26 @@
     "exec": {
       "enabled": false,
       "_enabled_control": "AC-3: Exec approval forwarding disabled by default. Enable only when human approval responders need channel-visible prompts."
+    },
+    "plugin": {
+      "enabled": false,
+      "_enabled_control": "AC-3: New in 2026.11.x. Plugin approval forwarding, same rationale as approvals.exec --disabled by default."
     }
   },
 
   "session": {
     "dmScope": "per-channel-peer",
     "_dmScope_control": "AC-4: Information flow enforcement --DM sessions scoped per channel-peer prevent cross-channel context leakage",
-    "typingMode": "instant",
-    "_typingMode_control": "SC-7: Typing indicator mode --instant reduces information leakage about processing duration",
     "compaction": {
       "_control": "AU-9: Protection of audit information --compaction must preserve, not discard, security-relevant events",
       "_note": "Compaction thresholds and preservation rules should be reviewed on the same cadence as CM-2 baseline reviews."
-    }
+    },
+    "sharing": {
+      "readOnly": true,
+      "_control": "AC-4: New in 2026.11.x. Session-sharing surface (readOnly/suggest/drafts). Default to read-only sharing; suggest/drafts let a shared viewer propose changes into the live session."
+    },
+    "store": "",
+    "_store_control": "SC-28: Session storage file path. Leave default unless an explicit disk-layout/backup requirement justifies a custom location; document the path's permissions if set."
   },
 
   "messages": {
@@ -227,19 +259,17 @@
     "restart": true,
     "_restart_control": "CM-3: Configuration change management --operator restart command available for controlled recovery",
     "ownerAllowFrom": [],
-    "_ownerAllowFrom_control": "AC-2, IA-2: Owner-privileged commands restricted to explicit user IDs --empty list means no remote owner commands"
+    "_ownerAllowFrom_control": "AC-2, IA-2: Owner-privileged commands restricted to explicit user IDs --empty list means no remote owner commands",
+    "allowFrom": [],
+    "_allowFrom_control": "AC-2, IA-2: New in 2026.11.x. General command-sender allowlist (broader than ownerAllowFrom). Empty = platform defaults only; populate explicitly for production."
   },
 
   "models": {
     "mode": "merge",
     "_mode_control": "CM-6: Provider catalog merge mode must be explicit",
-    "rateLimit": {
-      "_control": "SC-5: Denial-of-service protection --rate limits bound outbound spend and prevent runaway automation loops",
-      "_note": "Set per-model rate limits, especially for hosted providers. Missing rate limits create an availability risk (spend runaway) and a data-leak risk (uncapped calls to external APIs)."
-    },
-    "pricing": {
-      "enabled": true,
-      "_control": "AU-2, AU-12: Cost tracking --pricing bootstrap provides audit trail for model spend"
+    "providers": {
+      "_note": "Per-provider rateLimit now lives here (models.rateLimit and models.pricing were removed from the schema in 2026.11.x; there is no longer a single global rate-limit/cost-tracking knob). Set rateLimit per provider explicitly, especially for hosted providers -- a missing per-provider limit is an availability risk (spend runaway) and a data-leak risk (uncapped calls to external APIs).",
+      "_control": "SC-5: Denial-of-service protection; AU-2, AU-12: Cost/usage tracking is now provider-specific -- audit each provider entry individually."
     }
   },
 
@@ -266,7 +296,9 @@
     "entries": {
       "_note": "Explicitly disable every skill not required by the deployment. Default: all disabled. Enable only after vetting the skill's tool surface, network access, and credential requirements.",
       "_control": "CM-7: Least functionality -- unused skills disabled"
-    }
+    },
+    "allowBundled": true,
+    "_allowBundled_control": "CM-5, CM-7: New in 2026.11.x. Whether bundled/first-party skills load without going through the workshop review gate. Review before disabling the review gate elsewhere."
   },
 
   "_sandboxes_note": "OpenClaw does not expose a top-level 'sandboxes' config key. Sandbox behavior is controlled per-agent via agents.defaults.sandbox.mode (see above). Named sandbox profiles are a Sarge documentation concept, not a schema-level config surface.",
@@ -274,8 +306,11 @@
   "plugins": {
     "_note": "Enable only required plugins --disable all others. Use allow/deny lists to constrain plugin loading.",
     "_control": "CM-7: Least functionality --disable unused capabilities",
+    "allow": [],
+    "deny": [],
+    "_allow_deny_control": "AC-3, CM-7: New in 2026.11.x. Global plugin allow/deny lists (same shape as gateway.tools and tools.allow/deny). Empty deny + empty allow = platform defaults only.",
     "entries": {
-      "_note": "Each plugin entry should set enabled: true|false explicitly. For plugins with hooks, set hooks.allowPromptInjection: false to prevent prompt mutation. For plugins with subagent access, restrict allowedModels.",
+      "_note": "Each plugin entry should set enabled: true|false explicitly. For plugins with hooks, set hooks.allowPromptInjection: false to prevent prompt mutation. For plugins with subagent access, restrict allowedModels. The durable workboard dispatch plugin is now just a regular entry here (plugins.entries.workboard) -- it is no longer a dedicated plugins.workboard top-level key; see database.families.workboard for its storage routing.",
       "_control": "CM-7, AC-3: Least functionality + access enforcement per plugin",
       "_hardening_checklist": [
         "hooks.allowPromptInjection: false",
@@ -283,10 +318,6 @@
         "subagent.allowModelOverride: false (unless explicitly needed)",
         "llm.allowModelOverride: false (unless explicitly needed)"
       ]
-    },
-    "workboard": {
-      "_control": "AU-2, AU-12: Auditable events + agent action logging via the workboard dispatch trail",
-      "_note": "Workboard is the durable card store for agent dispatch. Persistence is required if any agent runs long-lived cards; retention should match your audit-retention policy."
     },
     "slots": {
       "memory": "_note: pick the active memory plugin id, or 'none' to disable. Review which plugin has memory access.",
@@ -314,6 +345,22 @@
         "_control": "AC-4, SC-7: Web fetch enabled; fetched content enters the agent context -- validate URLs against SSRF policy"
       }
     },
+    "media": {
+      "_note": "New in 2026.11.x, replacing the top-level audio section removed from the schema. Model-based audio/image/video attachment analysis (baseUrl, preferredModel, provider per media type) -- a fundamentally different surface from the old audio.transcription exec command: this is an outbound API call carrying attachment content, not a local binary invocation.",
+      "_control": "AC-4, SC-7: Information flow enforcement -- attachment content leaves the workspace to whatever baseUrl/provider is configured per media type; review each before enabling"
+    },
+    "deny": [],
+    "allow": [],
+    "_deny_allow_control": "AC-3, CM-7: New in 2026.11.x. Global tool denylist/allowlist (distinct from gateway.tools, which gates the HTTP /tools/invoke surface specifically). deny blocks regardless of profile/provider rules; allow replaces profile-derived defaults for strict environments.",
+    "elevated": {
+      "enabled": false,
+      "allowFrom": [],
+      "_control": "AC-6, AC-2: New in 2026.11.x. Top-level elevated-tool gate, distinct from tools.exec.elevated. allowFrom restricts which identities can invoke elevated tools when enabled."
+    },
+    "loopDetection": {
+      "enabled": true,
+      "_control": "SC-5: New in 2026.11.x. Detects and bounds runaway repeated tool-call loops."
+    },
     "codeMode": {
       "enabled": false,
       "_control": "AC-3, AC-6: Code mode surfaces exec+wait only; disable unless the deployment needs generic code execution."
@@ -329,45 +376,50 @@
   "logging": {
     "level": "info",
     "_level_control": "AU-2: Sufficient logging for security event detection",
-    "includeTimestamp": true,
-    "_timestamp_control": "AU-3: Audit records must include timestamp",
-    "includeUser": true,
-    "_user_control": "AU-3: Audit records must include user identity",
-    "auditActions": true,
-    "_auditActions_control": "AU-12: All agent actions logged",
     "redactSensitive": "tools",
-    "_redactSensitive_control": "SC-28, AU-9: Redact sensitive data from logs --'tools' mode masks tool output secrets"
-  },
-
-  "audit": {
-    "enabled": true,
-    "_enabled_control": "AU-2, AU-12: Metadata-only audit ledger enabled by default --records identity, timing, tool names, and outcomes. Disabling creates a gap that cannot be backfilled."
+    "_redactSensitive_control": "SC-28, AU-9: Redact sensitive data from logs --'tools' mode masks tool output secrets",
+    "audit": {
+      "enabled": true,
+      "_enabled_control": "AU-2, AU-12: Moved here from top-level audit.enabled in 2026.11.x. Bounded metadata-only audit ledger --records new run, tool, and enabled-message events by default. Disabling creates a gap that cannot be backfilled.",
+      "executionIdentity": false,
+      "_executionIdentity_control": "AU-3: New in 2026.11.x. Retains bounded execution-identity attribution for exact-run inspection. Requires audit.enabled. Off by default -- enable only when exact-run attribution is operationally required.",
+      "messages": "off",
+      "_messages_control": "AU-12, SC-28: New in 2026.11.x. Content-free message lifecycle record scope: 'off' (default), 'direct', or 'all'. Message content is never recorded regardless of scope; this governs lifecycle metadata only. Requires audit.enabled."
+    }
   },
 
   "channels": {
-    "_note": "Restrict each channel to named allowedUsers only. Every guild/channel entry must declare a users array. groupPolicy should be restrictive.",
+    "_note": "Restrict each channel to named allowedUsers only. Every guild/channel entry must declare a users array. groupPolicy should be restrictive (not 'open').",
     "_allowedUsers_control": "AC-2, IA-2: Authentication and account management",
     "_hardening_checklist": [
       "Per-channel users array: populated, not empty",
       "requireMention: true for shared/public channels",
       "streaming.mode: off unless operators need live streaming",
-      "groupPolicy: restrictive (not 'open') for production"
-    ]
+      "groupPolicy: allowlist (not 'open') for production"
+    ],
+    "defaults": {
+      "groupPolicy": "allowlist",
+      "_groupPolicy_control": "AC-4, AC-2: New in 2026.11.x schema-backed default (previously only a Sarge hardening-checklist recommendation with no literal key). Enum is open|disabled|allowlist -- keep 'allowlist' for production.",
+      "botLoopProtection": {
+        "enabled": true,
+        "_control": "SC-5: New in 2026.11.x. Prevents bot-authored message loops across supporting channels from reaching dispatch repeatedly."
+      }
+    }
   },
 
   "cron": {
-    "maxConcurrentRuns": 8,
-    "_maxConcurrentRuns_control": "SC-5: Bound concurrent cron executions to prevent resource exhaustion",
-    "retry": {
-      "maxAttempts": 3,
-      "_control": "SI-17: Fail-safe --bounded retry prevents infinite loops on transient errors"
-    },
+    "enabled": true,
+    "_enabled_control": "AC-3, CM-7: New shape in 2026.11.x -- cron.maxConcurrentRuns and cron.retry (SC-5, SI-17 bounds) were removed from the schema with no direct replacement found; this top-level enabled flag is now the only cron-wide control exposed (global automation kill switch). Flagged as a regression pending upstream clarification -- see PR for issue #108.",
     "failureAlert": {
       "enabled": true,
       "_enabled_control": "SI-4: Information system monitoring -- alert on repeated cron failures to detect degraded automation"
     },
     "sessionRetention": "24h",
     "_sessionRetention_control": "SI-12, AU-9: Retain completed cron session data for audit review. Set false to disable; align with your audit retention policy.",
+    "triggers": {
+      "enabled": true,
+      "_control": "AC-3: New in 2026.11.x. Per-trigger enablement gate for stored schedules."
+    },
     "_note": "Review cron job session retention and webhook token rotation on the same cadence as CM-2 baseline reviews."
   },
 
@@ -380,6 +432,10 @@
     "defaults": {
       "_note": "Map each source type (env, file, exec) to its default provider. Ensures SecretRef resolution is deterministic.",
       "_control": "CM-6: Configuration settings must be deterministic"
+    },
+    "egressProxy": {
+      "_note": "New in 2026.11.x. Routes secret-provider fetches (exec/remote providers) through a forward proxy. Review alongside the top-level proxy section -- misconfiguration here can route credential-bearing requests outside the intended egress boundary.",
+      "_control": "SC-7: Boundary protection for credential-fetch egress"
     }
   },
 
@@ -401,14 +457,22 @@
   },
 
   "memory": {
-    "encryption": true,
-    "_control": "SC-28: Protection of information at rest"
+    "_control": "SC-28: Protection of information at rest",
+    "_note": "The flat memory.encryption boolean was removed from the schema in 2026.11.x with no direct global replacement found; per-location encryption now lives under storage.locations.<id>.encryption. Set encryption explicitly on every storage location backing memory content.",
+    "search": {
+      "_note": "Memory search provider/query config.",
+      "_control": "SC-28, AC-3: Memory search queries may contain sensitive context; provider must be trusted"
+    }
   },
 
   "discovery": {
     "mdns": {
       "mode": "minimal",
       "_mode_control": "SC-7: Boundary protection --minimal mDNS suppresses cliPath and sshPort from LAN broadcast"
+    },
+    "wideArea": {
+      "enabled": false,
+      "_control": "SC-7: New in 2026.11.x. Wide-area discovery broadens node/service visibility beyond the local segment covered by mdns -- keep disabled unless the deployment explicitly needs cross-network discovery."
     }
   },
 
@@ -422,14 +486,13 @@
   "acp": {
     "_control": "AC-3, SC-5: Access enforcement + DoS protection for Agent Communication Protocol sessions",
     "enabled": true,
-    "_enabled_note": "ACP is on by default. Disable only if no ACP dispatch is needed. When enabled, bind with allowedAgents and maxConcurrentSessions.",
+    "_enabled_note": "ACP is on by default. Disable only if no ACP dispatch is needed. When enabled, bind with allowedAgents.",
     "dispatch": {
       "enabled": true
     },
     "allowedAgents": [],
     "_allowedAgents_control": "AC-6: Restrict which agents ACP sessions can target. Empty = no restriction (populate for production).",
-    "maxConcurrentSessions": 10,
-    "_maxConcurrentSessions_control": "SC-5: Bound concurrent ACP sessions to prevent resource exhaustion",
+    "_maxConcurrentSessions_note": "acp.maxConcurrentSessions was removed from the schema in 2026.11.x with no direct replacement found; acp.backend/fallbacks now cover failover routing but not a concurrency bound. Flagged as an SC-5 regression pending upstream clarification -- see PR for issue #108.",
     "stream": {
       "maxOutputChars": 50000,
       "_maxOutputChars_control": "AC-4: Bound streamed output to prevent unbounded data exfiltration via ACP"
@@ -438,13 +501,6 @@
       "ttlMinutes": 30,
       "_ttlMinutes_control": "AC-12: Session termination -- idle ACP workers reaped after TTL"
     }
-  },
-
-  "commitments": {
-    "_control": "AC-3, SI-4: Inferred follow-up commitment delivery requires operator awareness",
-    "enabled": false,
-    "_enabled_control": "AC-3: Disabled by default. When enabled, LLM extracts follow-up commitments from conversations and delivers them autonomously. Review maxPerDay before enabling.",
-    "maxPerDay": 3
   },
 
   "env": {
@@ -504,6 +560,18 @@
       "_enabled_control": "SC-7, AC-3: Browser proxy disabled by default. Enable only when remote nodes need to use this gateway's browser capabilities. Exposing browser control across the node network widens the attack surface.",
       "allowProfiles": [],
       "_allowProfiles_control": "AC-6: Restrict which browser profiles can be proxied to remote nodes. Empty = no profiles exposed."
+    },
+    "agentRuns": {
+      "_note": "New in 2026.11.x. Node-hosted agent run policy -- governs whether agent turns can execute on a paired node instead of the gateway.",
+      "_control": "AC-3, AC-6: Least privilege for node-delegated agent execution"
+    },
+    "mcp": {
+      "_note": "New in 2026.11.x. Node-hosted MCP server policy.",
+      "_control": "AC-3, SC-7: Access enforcement for node-hosted MCP surfaces"
+    },
+    "skills": {
+      "_note": "New in 2026.11.x. Node-hosted skill execution policy.",
+      "_control": "CM-7, AC-3: Least functionality for node-delegated skill execution"
     }
   },
 
@@ -511,8 +579,7 @@
     "_control": "AU-12, SC-28: Audit generation + protection of information at rest",
     "enabled": false,
     "_enabled_control": "AU-12: Transcript capture disabled by default. Enable only when operators explicitly want agents to record or import meeting content. Captured transcripts may contain sensitive PII/PHI.",
-    "maxUtterances": 500,
-    "_maxUtterances_control": "SI-12: Bound transcript retention to prevent unbounded storage of conversational data",
+    "_maxUtterances_note": "transcripts.maxUtterances was removed from the schema in 2026.11.x with no replacement found; transcript retention is no longer bounded by an utterance count at the config level. Flagged as an SI-12 regression pending upstream clarification -- see PR for issue #108.",
     "autoStart": {
       "_note": "Live transcript sources started automatically on gateway boot. Each entry widens the passive recording surface. Disable all entries unless active recording is operationally required.",
       "_control": "AU-12, AC-3: Automatic recording must be explicitly authorized per source"
@@ -531,18 +598,6 @@
     "_note": "Top-level binding rules. type=route for normal routing, type=acp for persistent ACP harness bindings. Misconfigured bindings can grant unintended agent access to conversations. Audit binding rules on the same cadence as CM-2 baseline reviews."
   },
 
-  "crestodian": {
-    "_control": "CP-10, SI-17: System recovery + fail-safe procedures",
-    "rescue": {
-      "enabled": false,
-      "_enabled_control": "CP-10: Rescue mode disabled by default. When enabled, a stuck or unresponsive agent session can be recovered by the owner. Review ownerDmOnly and pendingTtlMinutes before enabling.",
-      "ownerDmOnly": true,
-      "_ownerDmOnly_control": "AC-3: Restrict rescue triggers to owner DM channel only. Prevents non-owner users from invoking rescue in shared channels.",
-      "pendingTtlMinutes": 5,
-      "_pendingTtlMinutes_control": "AC-12: Pending rescue requests expire after TTL to prevent stale rescue state"
-    }
-  },
-
   "talk": {
     "_control": "AC-4, SC-7: Information flow + boundary protection for voice synthesis and realtime consult routing",
     "_note": "Talk mode exposes voice synthesis and realtime model consult paths. Review provider trust, consult routing, and interrupt behavior. Realtime consult routing can invoke the full agent stack.",
@@ -556,54 +611,47 @@
     "_interruptOnSpeech_control": "SC-7: Interrupt on speech enabled to prevent agents from speaking over users in voice mode"
   },
 
-  "media": {
-    "_control": "SC-28, SI-12: Protection at rest + information retention",
-    "preserveFilenames": false,
-    "_preserveFilenames_control": "SC-28: Renamed media files reduce information leakage from original filenames",
-    "ttlHours": 24,
-    "_ttlHours_control": "SI-12: Inbound media retention bounded to 24h by default. Longer retention increases data-at-rest exposure."
-  },
-
-  "marketplaces": {
-    "_control": "CM-5, CM-7: Access restrictions for change + least functionality",
-    "feeds": {
-      "_note": "Marketplace feed profiles. Feeds provide package selection and governance metadata. Only trust feeds from verified publishers. Review feed URLs and their governance policies.",
-      "_control": "CM-5: Feed trust roots gate which packages are discoverable for installation"
-    },
-    "sources": {
-      "_note": "Local package source names for install candidates. Restrict to known-good sources only.",
-      "_control": "CM-7: Least functionality -- limit installable package sources"
-    }
-  },
-
-  "web": {
-    "_control": "SC-7, AC-17: Boundary protection + remote access for web channel surfaces",
+  "tts": {
     "enabled": false,
-    "_enabled_control": "SC-7: Web channel disabled by default. Enable only when web-based chat surfaces are required.",
-    "heartbeatSeconds": 30,
-    "_heartbeatSeconds_control": "SI-4: Heartbeat interval for web channel health monitoring",
-    "reconnect": {
-      "_note": "Reconnect settings for web channel resilience. Review max retries and backoff to balance availability against resource exhaustion.",
-      "_control": "SC-5: Reconnect behavior must be bounded to prevent infinite retry loops"
+    "_enabled_control": "AC-4, SC-7: New top-level section in 2026.11.x carrying the enable/provider/persona knobs that feed voice synthesis -- same risk class as talk (content reaches a third-party synthesis provider). Keep disabled unless the deployment needs TTS output."
+  },
+
+  "attachments": {
+    "ttlHours": 24,
+    "_ttlHours_control": "SI-12: Replaces media.ttlHours (media top-level section removed from the schema in 2026.11.x). Inbound attachment retention bounded to 24h by default. Longer retention increases data-at-rest exposure. The old media.preserveFilenames knob has no replacement -- filenames are no longer configurably preserved/randomized at this layer."
+  },
+
+  "desktop": {
+    "_control": "AC-17, SC-7: New top-level section in 2026.11.x. Remote desktop/VNC sharing is a materially new attack surface -- treat it with the same caution as browser or terminal.",
+    "host": {
+      "enabled": false,
+      "_enabled_control": "AC-17, SC-7: Desktop sharing for this machine. Paired macOS/Windows/Linux nodes default to enabled; pin to disabled on the Gateway host unless remote desktop access to this box is explicitly required.",
+      "managed": false,
+      "_managed_control": "AC-3, AC-6: Managed headless VNC/XFCE desktop on Linux. Keep disabled -- enabling runs and supervises a loopback-only desktop service that widens the local attack surface."
     }
   },
 
-  "audio": {
-    "_control": "CM-7, AC-3: Least functionality + access enforcement for audio transcription exec surface",
-    "transcription": {
-      "command": [],
-      "_command_control": "CM-7, AC-3: Audio transcription command array. First token must be an absolute path to a trusted binary. Empty = transcription disabled. Never use shell metacharacters or relative paths.",
-      "timeoutSeconds": 30,
-      "_timeoutSeconds_control": "SC-5: Bound transcription runtime to prevent resource exhaustion from malformed or oversized audio input"
-    }
+  "telemetry": {
+    "enabled": false,
+    "_enabled_control": "AC-4: New top-level section in 2026.11.x. Anonymous feature-usage statistics (enabled channel/provider names, plugin count, session count) sent to the daily update check. Disabled by default; keep disabled for environments where any outbound metadata about configuration is undesirable."
   },
 
-  "surfaces": {
-    "_control": "AC-4: Information flow enforcement per interaction surface",
-    "_note": "Per-surface reply visibility rules. Each named surface can override silentReply behavior for group and internal contexts. Misconfigured surfaces can leak agent replies to unintended audiences. Audit surface entries on the same cadence as CM-2 baseline reviews.",
-    "_hardening_checklist": [
-      "silentReply.group: disallow unless the surface explicitly needs silent group replies",
-      "silentReply.internal: disallow unless the surface explicitly needs silent internal replies"
-    ]
-  }
+  "database": {
+    "_control": "SC-28, IA-5: Protection of information at rest + authenticator management for the state/agent/workboard/logbook/team-reports stores",
+    "_note": "New top-level section in 2026.11.x. engine selects sqlite (default, local file) or postgres; database.families can override per store family. Switching to postgres introduces a remote-credential surface -- connection strings and credentials MUST be stored via SecretRef, never inline. Safety-critical stores stay local SQLite regardless of this setting."
+  },
+
+  "storage": {
+    "_control": "SC-28: Protection of information at rest for pluggable storage providers",
+    "_note": "New top-level section in 2026.11.x. storage.locations.<id> selects a provider (e.g. filesystem) and provider-owned settings, which may be secret-bearing (e.g. remote object-storage credentials). Each location also carries its own encryption flag -- this is now where memory.encryption and similar at-rest controls are configured per location rather than as a single global flag."
+  },
+
+  "cloudWorkers": {
+    "_control": "AC-3, AC-6, SC-7: Access enforcement + boundary protection for remote execution workers",
+    "_note": "New top-level section in 2026.11.x. requiredProfile pins sessions to execute on a specific remote worker profile instead of the Gateway -- this moves the execution trust boundary off the local host entirely. Review which profiles are permitted and whether the desktop (Labs) observe surface is appropriate before enabling."
+  },
+
+  "_marketplaces_removed_note": "The marketplaces section (feeds, sources) present in the 2026.7.1-2 baseline is no longer present anywhere in the 2026.11.6 schema -- treated as a removed feature, not a rename, same treatment as _sandboxes_note above. No replacement surface found; drop any live config still referencing it.",
+
+  "_web_removed_note": "The top-level web section (channel heartbeat/reconnect config) present in the 2026.7.1-2 baseline is no longer present anywhere in the 2026.11.6 schema -- treated as a removed feature, not a rename, same treatment as _sandboxes_note above. tools.web (search/fetch, above) is unrelated and was already present in the prior baseline."
 }
