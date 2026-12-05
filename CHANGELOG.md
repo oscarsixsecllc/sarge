@@ -9,6 +9,9 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+- **Baseline schema refresh to OpenClaw 2026.11.6** -- `baseline/openclaw.json.baseline` bumped from the stale 2026.7.1-2 pin to 2026.11.6 (v0.7.0). Removes schema sections no longer present (`audio`, `commitments`, `crestodian`, `marketplaces`, top-level `media`/`web`); adds new security-relevant sections (`attachments`, `desktop`, `telemetry`, `database`, `storage`, `cloudWorkers`, `tools.media`/`deny`/`allow`/`elevated`/`loopDetection`, `channels.defaults`, `mcp.apps`); flags SC-5/SI-17/AU-2 concurrency and cost-tracking controls that lost their schema-level bound with no direct replacement (`cron.maxConcurrentRuns`/`retry`, `acp.maxConcurrentSessions`, `models.rateLimit`/`pricing`). Third recurrence of this gap (#63/#71, now #108). (#108)
+
 ### In Progress
 - ClawhHub submission
 
