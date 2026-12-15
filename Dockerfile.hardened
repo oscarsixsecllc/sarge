@@ -1,4 +1,5 @@
-FROM ubuntu:26.04
+# Pinned by digest (ops 2026-12-15, base-image-refresh-weekly, first pin)
+FROM ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd
 
 ENV DEBIAN_FRONTEND=noninteractive
 ENV TZ=America/New_York
